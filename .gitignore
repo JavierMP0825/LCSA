@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Entornos virtuales
+.venv/
+venv/
+
+# Configuración y secretos
+.env
+.env.*
+
+# Datos y resultados generados
+data/
+reports/
+experiments/
+alma-baseline*/
+alma-firewall-correlated/
