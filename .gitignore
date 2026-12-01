@@ -24,3 +24,6 @@ alma-firewall-correlated/
 # Backups locales y parches temporales
 *.bak
 lcsa_0_5_patch/
+
+# Variantes de archivos de respaldo
+*.bak-*
