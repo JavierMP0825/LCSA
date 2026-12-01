@@ -1,0 +1,33 @@
+LCSA 0.5.0 — Gestión de experimentos (componente incremental)
+
+Este parche agrega una herramienta para consolidar snapshots JSON LCSA y archivos JSON
+exportados por collect_linux_evidence.py. No ejecuta Nmap, no modifica el objetivo,
+no cambia reglas de firewall y no modifica los archivos de evidencia originales.
+
+Instalación desde ~/LCSA:
+  unzip -o ~/Descargas/lcsa_0_5_experiment_patch.zip -d ~/LCSA
+  python3 -m compileall -q lcsa tests tools
+  python3 -m unittest discover -s tests -v
+
+Uso:
+  python3 tools/create_experiment.py --id LCSA-FW-001 \
+    --title "Cambio controlado de exposición TCP/8080" \
+    --phase A=/ruta/al/snapshot-fase-a.json \
+    --phase B=/ruta/al/snapshot-fase-b.json \
+    --phase C=/ruta/al/snapshot-fase-c.json \
+    --phase Limpieza=/ruta/a/lcsa-phase-cleanup.json
+
+El orden de las opciones --phase define el orden temporal del informe. Cada fase debe
+pertenecer al mismo objetivo IP. Se requieren al menos dos fases. Si ya existe una
+carpeta con el mismo ID dentro del directorio --output, la herramienta no la sobrescribe.
+
+Salida predeterminada:
+  ~/LCSA/experiments/LCSA-FW-001/experiment.json
+  ~/LCSA/experiments/LCSA-FW-001/report.html
+
+Para usar otro directorio:
+  --output ~/LCSA/experiments
+
+Nota: las diferencias se calculan con los campos disponibles en snapshots y evidencia
+local. Las comparaciones entre un snapshot y una captura local de limpieza se limitan
+a la evidencia interna. Las capturas no necesariamente son simultáneas.

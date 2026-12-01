@@ -20,3 +20,7 @@ reports/
 experiments/
 alma-baseline*/
 alma-firewall-correlated/
+
+# Backups locales y parches temporales
+*.bak
+lcsa_0_5_patch/
