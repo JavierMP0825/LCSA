@@ -104,6 +104,7 @@ def run_scan(
 
     snapshot_path = history_dir / f"snapshot_{timestamp}.json"
     snapshot: dict[str, Any] = {
+        "schema_version": 2,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "local_timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
         "target": target,

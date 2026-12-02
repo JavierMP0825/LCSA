@@ -27,6 +27,21 @@ class CompareHotfixTests(unittest.TestCase):
         self.assertEqual(len(changes), 1)
         self.assertEqual(changes[0]["change"], "Cambio en resultado NSE")
 
+    def test_schema_version_does_not_change_snapshot_comparability(self):
+        previous = {
+            "schema_version": 1,
+            "hosts": [{"ports": [{"protocol": "tcp", "port": 22, "state": "closed"}]}],
+        }
+        current = {
+            "schema_version": 2,
+            "hosts": [{"ports": [{"protocol": "tcp", "port": 22, "state": "open"}]}],
+        }
+
+        changes = compare_snapshots(previous, current)
+
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0]["change"], "Cambio de estado")
+
     def test_previous_snapshot_must_have_same_mode(self):
         with tempfile.TemporaryDirectory() as directory:
             history = Path(directory)

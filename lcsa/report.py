@@ -6,10 +6,33 @@ from typing import Any
 
 from . import __version__
 from .findings import summarize_findings
+from .risk import SEVERITY_ORDER
 
 
 def _cell(value: Any) -> str:
     return html.escape(str(value))
+
+
+def build_executive_summary(snapshot: dict[str, Any], limit: int = 5) -> list[dict[str, str]]:
+    findings = sorted(
+        snapshot.get("findings", []),
+        key=lambda item: (
+            -SEVERITY_ORDER.get(str(item.get("severity", "informativo")), 0),
+            str(item.get("id", "")),
+        ),
+    )
+    summary = []
+    for finding in findings[:limit]:
+        summary.append({
+            "diagnosis": str(finding.get("title", "Observación sin título")),
+            "proof": str(finding.get("evidence", "Sin evidencia textual.")),
+            "risk": f"{finding.get('severity', 'informativo')}: {finding.get('interpretation', 'Interpretación no disponible.')}",
+            "remediation": str(
+                finding.get("remediation")
+                or "Valida la observación en su contexto y aplica la medida pertinente según la política del entorno."
+            ),
+        })
+    return summary
 
 
 def generate_report(snapshot: dict[str, Any], changes: list[dict[str, Any]], reports_dir: Path) -> Path:
@@ -74,8 +97,38 @@ def generate_report(snapshot: dict[str, Any], changes: list[dict[str, Any]], rep
             f"<h3>{_cell(assessed.get('scheme'))}://{_cell(snapshot.get('target'))}:{_cell(assessed.get('port'))}/</h3>"
             f"<table><thead><tr><th>Sondeo</th><th>Respuesta</th><th>Cabeceras capturadas</th></tr></thead><tbody>{''.join(method_rows)}</tbody></table>"
         )
+        certificate = assessed.get("tls_certificate")
+        if certificate is not None:
+            certificate_rows = []
+            for key, label in (
+                ("tls_version", "Versión TLS"),
+                ("cipher", "Cipher"),
+                ("subject", "Sujeto"),
+                ("issuer", "Emisor"),
+                ("not_after", "Válido hasta"),
+                ("expires_in_days", "Días hasta expiración"),
+                ("certificate_sha256", "SHA-256 del certificado"),
+                ("trust_validation", "Validación de confianza"),
+                ("error", "Error de handshake"),
+                ("detail", "Detalle"),
+                ("certificate_metadata_error", "Error al leer metadatos"),
+                ("certificate_metadata_detail", "Detalle de metadatos"),
+            ):
+                if key in certificate:
+                    certificate_rows.append(
+                        f"<tr><th>{_cell(label)}</th><td>{_cell(certificate[key])}</td></tr>"
+                    )
+            http_sections.append(
+                "<h4>Inspección TLS opcional</h4>"
+                "<table><tbody>" + "".join(certificate_rows) + "</tbody></table>"
+            )
     if not http_sections:
         http_sections.append("<p>No se realizó evaluación HTTP activa o no se identificaron puertos HTTP abiertos.</p>")
+    tls_skipped = snapshot.get("http_assessment", {}).get("tls_ports_skipped_after_limit", 0)
+    if tls_skipped:
+        http_sections.append(
+            f"<p class=\"note\">Inspección TLS limitada por ciclo: {_cell(tls_skipped)} puerto(s) HTTPS quedaron sin inspeccionar.</p>"
+        )
 
     findings = snapshot.get("findings", [])
     finding_rows = []
@@ -93,6 +146,51 @@ def generate_report(snapshot: dict[str, Any], changes: list[dict[str, Any]], rep
         finding_rows.append('<tr><td colspan="5">No se generaron observaciones.</td></tr>')
     risk_counts = summarize_findings(findings)
     risk_text = " · ".join(f"{severity}: {count}" for severity, count in risk_counts.items())
+    executive_summary = build_executive_summary(snapshot)
+    if executive_summary:
+        executive_rows = "".join(
+            "<tr>" + "".join(
+                f"<td>{_cell(item[key])}</td>"
+                for key in ("diagnosis", "proof", "risk", "remediation")
+            ) + "</tr>"
+            for item in executive_summary
+        )
+    else:
+        executive_rows = '<tr><td colspan="4">No se registraron observaciones.</td></tr>'
+
+    safe_validation = snapshot.get("safe_validation")
+    validation_checks = safe_validation.get("checks", []) if isinstance(safe_validation, dict) else []
+    if validation_checks:
+        validation_rows = []
+        for check in validation_checks:
+            result = check.get("error", check.get("banner", "Sin resultado"))
+            validation_rows.append(
+                f"<tr><td>{_cell(check.get('probe', ''))}</td>"
+                f"<td>{_cell(check.get('port', ''))}</td>"
+                f"<td>{_cell(result)}</td>"
+                f"<td>{_cell(check.get('note', check.get('detail', '')))}</td></tr>"
+            )
+        validation_html = (
+            "<h3>Validaciones protocolares opcionales</h3>"
+            "<table><thead><tr><th>Comprobación</th><th>Puerto</th><th>Resultado</th><th>Alcance</th></tr></thead>"
+            f"<tbody>{''.join(validation_rows)}</tbody></table>"
+        )
+    elif safe_validation is not None:
+        validation_html = (
+            "<h3>Validaciones protocolares opcionales</h3>"
+            "<p>La validación se activó, pero no se identificaron puertos SSH abiertos para comprobar.</p>"
+        )
+    else:
+        validation_html = ""
+    ssh_checks_skipped = (
+        safe_validation.get("ports_skipped_after_limit", 0)
+        if isinstance(safe_validation, dict)
+        else 0
+    )
+    if ssh_checks_skipped:
+        validation_html += (
+        f"<p class=\"note\">Límite de validaciones SSH: {_cell(ssh_checks_skipped)} puerto(s) quedaron sin comprobar.</p>"
+        )
 
     linux_section = ""
     linux = snapshot.get("linux_assessment")
@@ -191,6 +289,8 @@ def generate_report(snapshot: dict[str, Any], changes: list[dict[str, Any]], rep
 </style></head><body>
 <h1>LCSA — Informe de evaluación</h1><p>Versión {__version__} · Informe generado automáticamente</p>
 <section class="meta"><div><strong>Objetivo</strong><br>{target}</div><div><strong>Perfil</strong><br>{profile}</div><div><strong>Modo</strong><br>{mode}</div><div><strong>Fecha del escaneo</strong><br>{timestamp}</div><div><strong>Estado del host</strong><br>{host_state}</div><div><strong>Versión Nmap</strong><br>{nmap_version}</div><div><strong>Alcance</strong><br>{scan_scope}</div><div><strong>Evidencia local</strong><br>{evidence_arg}</div></section>
+<h2>Resumen ejecutivo</h2><table><thead><tr><th>Diagnóstico</th><th>Prueba</th><th>Riesgo</th><th>Remediación sugerida</th></tr></thead><tbody>{executive_rows}</tbody></table>
+{validation_html}
 <h2>Puertos observados por Nmap</h2><table><thead><tr><th>Puerto</th><th>Estado</th><th>Servicio identificado</th><th>Razón</th></tr></thead><tbody>{''.join(rows)}</tbody></table>
 {linux_section}
 {correlation_section}

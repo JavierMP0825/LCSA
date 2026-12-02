@@ -93,6 +93,27 @@ _FAMILIES_WORTH_REVIEW = {
 }
 
 
+def _has_wildcard_listener(snapshot: dict[str, Any], port_number: int) -> bool:
+    wildcard_addresses = {"*", "0.0.0.0", "::"}
+    evidence = snapshot.get("host_evidence")
+    listeners = evidence.get("listeners", []) if isinstance(evidence, dict) else []
+    for listener in listeners:
+        if not isinstance(listener, dict):
+            continue
+        if str(listener.get("protocol", "")).lower() != "tcp":
+            continue
+        if str(listener.get("state", "")).upper() != "LISTEN":
+            continue
+        try:
+            if int(listener.get("port", 0)) != port_number:
+                continue
+        except (TypeError, ValueError):
+            continue
+        if listener.get("bind_scope") == "wildcard" or str(listener.get("address", "")) in wildcard_addresses:
+            return True
+    return False
+
+
 def _classify(port: dict[str, Any]) -> tuple[str, str]:
     service = str(port.get("service", "")).strip().lower()
     if service in _SERVICE_HINTS:
@@ -110,9 +131,8 @@ def _classify(port: dict[str, Any]) -> tuple[str, str]:
 def assess_linux(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Classify TCP ports observed by Nmap from the scanner's network position.
 
-    This is an interpretation of Nmap output, not an authenticated host audit.
-    It cannot determine local firewall rules, SELinux state, account policy,
-    patch level, or the effective configuration of a service.
+    Local evidence only refines the TCP/9090 classification when it includes a
+    matching wildcard listener. This is not an authenticated host audit.
     """
     observed: list[dict[str, Any]] = []
     for host in snapshot.get("hosts", []):
@@ -124,9 +144,12 @@ def assess_linux(snapshot: dict[str, Any]) -> dict[str, Any]:
                 continue
 
             family, label = _classify(port)
+            port_number = int(port.get("port", 0))
+            if port_number == 9090 and _has_wildcard_listener(snapshot, port_number):
+                family, label = "admin_interface", "Interfaz de administración Cockpit"
             observed.append({
                 "protocol": "tcp",
-                "port": int(port.get("port", 0)),
+                "port": port_number,
                 "state": state,
                 "service": str(port.get("service", "")),
                 "product": str(port.get("product", "")),
@@ -155,6 +178,7 @@ def assess_linux(snapshot: dict[str, Any]) -> dict[str, Any]:
             "El inventario se deriva de los resultados de Nmap desde el origen del escaneo.",
             "Un puerto open es alcanzable desde ese origen; no significa que esté expuesto a Internet.",
             "La clasificación por número de puerto es orientativa cuando Nmap no identifica el servicio.",
+            "La clasificación administrativa de TCP/9090 requiere evidencia local de un listener wildcard.",
             "Esta evaluación no consulta la configuración interna de SELinux, firewalld, SSH ni las políticas de cuentas.",
             "Un servicio observado no constituye por sí solo una vulnerabilidad confirmada.",
         ],

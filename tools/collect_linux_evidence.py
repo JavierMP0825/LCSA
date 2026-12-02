@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import ipaddress
 import json
 import os
 import re
@@ -12,7 +13,10 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-COLLECTOR_VERSION = "1.0.2"
+COLLECTOR_VERSION = "1.1.0"
+COLLECTOR_COMMAND_TIMEOUT = 4
+MAX_FIREWALL_OUTPUT_CHARS = 1_000_000
+_SSHD_CONFIG_KEYS = ("PermitRootLogin", "PasswordAuthentication", "PubkeyAuthentication", "MaxAuthTries")
 
 
 def run(command: list[str], timeout: int = 8) -> tuple[str, int]:
@@ -219,11 +223,105 @@ def collect_service_states() -> dict[str, str]:
     return result
 
 
+def collect_nftables() -> dict[str, Any]:
+    output, code = run(["nft", "-j", "list", "ruleset"], timeout=COLLECTOR_COMMAND_TIMEOUT)
+    if code != 0:
+        return {"available": False, "error": output[:500]}
+    if len(output) > MAX_FIREWALL_OUTPUT_CHARS:
+        return {"available": False, "error": "Ruleset nftables supera el límite de tamaño de LCSA."}
+    try:
+        ruleset = json.loads(output)
+    except json.JSONDecodeError:
+        return {"available": False, "error": "Salida JSON inválida de nft."}
+    return {"available": True, "ruleset": ruleset}
+
+
+def collect_iptables() -> dict[str, Any]:
+    output, code = run(["iptables-save"], timeout=COLLECTOR_COMMAND_TIMEOUT)
+    if code != 0:
+        return {"available": False, "error": output[:500]}
+    if len(output) > MAX_FIREWALL_OUTPUT_CHARS:
+        return {"available": False, "error": "Ruleset iptables supera el límite de tamaño de LCSA."}
+    return {"available": True, "rules": output.splitlines()}
+
+
+def collect_hardening_services() -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+    services: dict[str, str] = {}
+    errors: dict[str, dict[str, Any]] = {}
+    for service in ("fail2ban", "sshguard"):
+        output, code = run(
+            ["systemctl", "is-active", service],
+            timeout=COLLECTOR_COMMAND_TIMEOUT,
+        )
+        services[service] = output if code in (0, 3) else "unknown"
+        if code not in (0, 3):
+            errors[service] = {"return_code": code, "message": output[:500]}
+    return services, errors
+
+
+def collect_mac_status() -> dict[str, Any]:
+    selinux, selinux_code = run(["getenforce"], timeout=COLLECTOR_COMMAND_TIMEOUT)
+    apparmor, apparmor_code = run(
+        ["aa-status", "--enabled"],
+        timeout=COLLECTOR_COMMAND_TIMEOUT,
+    )
+    errors: dict[str, dict[str, Any]] = {}
+    if selinux_code != 0:
+        errors["selinux"] = {"return_code": selinux_code, "message": selinux[:500]}
+    if apparmor_code not in (0, 1):
+        errors["apparmor"] = {"return_code": apparmor_code, "message": apparmor[:500]}
+    return {
+        "selinux_mode": selinux if selinux_code == 0 else "unavailable",
+        "apparmor_enabled": True if apparmor_code == 0 else False if apparmor_code == 1 else None,
+        "collection_errors": errors,
+    }
+
+
+def parse_sshd_config(text: str) -> dict[str, str]:
+    result = {key: "unknown" for key in _SSHD_CONFIG_KEYS}
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if parts[0].lower() == "match":
+            break
+        if len(parts) == 2 and parts[0] in result and result[parts[0]] == "unknown":
+            result[parts[0]] = parts[1].strip()
+    return result
+
+
+def collect_sshd_config() -> dict[str, str]:
+    try:
+        text = Path("/etc/ssh/sshd_config").read_text(encoding="utf-8")
+    except OSError as exc:
+        result = {key: "unknown" for key in _SSHD_CONFIG_KEYS}
+        result["_collection_error"] = str(exc)[:500]
+        return result
+    return parse_sshd_config(text)
+
+
+def collect_kernel_network_params() -> dict[str, str]:
+    result: dict[str, str] = {}
+    for name in ("ip_forward", "tcp_syncookies"):
+        path = Path(f"/proc/sys/net/ipv4/{name}")
+        try:
+            result[name] = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            result[name] = "unknown"
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Recolector local, de solo lectura, para evidencia de LCSA.")
     parser.add_argument("--target", required=True, help="IP de esta máquina virtual, por ejemplo 192.168.77.20")
     parser.add_argument("--output", type=Path, default=Path("/tmp/lcsa-host-evidence.json"))
     args = parser.parse_args()
+
+    try:
+        args.target = str(ipaddress.ip_address(args.target))
+    except ValueError:
+        parser.error("--target debe ser una única dirección IP literal.")
 
     if os.geteuid() != 0:
         parser.error("Ejecuta el recolector con sudo para obtener nombres de procesos y estado completo de sockets.")
@@ -239,8 +337,22 @@ def main() -> int:
         "listeners": collect_listeners(),
         "firewalld": collect_firewalld(),
         "services": collect_service_states(),
-        "scope": "Solo lectura: interfaces, sockets en escucha, estado de unidades systemd y configuración visible de zonas firewalld.",
+        "firewall_nftables": collect_nftables(),
+        "firewall_iptables": collect_iptables(),
+        "hardening_services": {},
+        "mac_status": collect_mac_status(),
+        "sshd_config": collect_sshd_config(),
+        "sshd_config_scope": "Directivas globales del archivo principal; no representa la configuración efectiva ni procesa Include.",
+        "kernel_network_params": collect_kernel_network_params(),
+        "scope": (
+            "Solo lectura: interfaces, sockets en escucha, estado de unidades systemd, "
+            "configuración visible de firewalld/nftables/iptables, señales de endurecimiento, "
+            "directivas globales observadas en sshd_config y parámetros de red del kernel."
+        ),
     }
+    hardening_services, hardening_errors = collect_hardening_services()
+    output["hardening_services"] = hardening_services
+    output["hardening_service_errors"] = hardening_errors
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     args.output.chmod(0o644)
@@ -251,6 +363,15 @@ def main() -> int:
     errors = output["firewalld"].get("collection_errors", {})
     for zone in output["firewalld"].get("active_zones", []):
         errors = {**errors, **zone.get("query_errors", {})}
+    for field in ("firewall_nftables", "firewall_iptables"):
+        if not output[field]["available"]:
+            errors[field] = {"message": output[field]["error"]}
+    errors.update(output["hardening_service_errors"])
+    errors.update(output["mac_status"]["collection_errors"])
+    if output["sshd_config"].get("_collection_error"):
+        errors["sshd_config"] = {
+            "message": output["sshd_config"]["_collection_error"],
+        }
     if errors:
         print(f"Advertencia: errores al recopilar firewalld: {len(errors)}")
     return 0

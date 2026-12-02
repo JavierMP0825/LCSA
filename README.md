@@ -1,4 +1,4 @@
-# LCSA 0.4.0
+# LCSA 0.6.0
 
 **Linux Continuous Security Assessment** — evaluación periódica, controlada y documentada de un único host autorizado. Esta entrega amplía la evaluación Linux y permite correlacionar la vista remota de Nmap con evidencia local exportada por el administrador del host.
 
@@ -12,13 +12,27 @@
 - Incluye estados TCP `closed` en el inventario Linux.
 - La búsqueda de snapshots comparables considera también el alcance exacto de puertos para evitar comparar escaneos distintos.
 
+## Novedades de 0.6.0
+
+- Snapshots con versión explícita de esquema y compatibilidad con capturas anteriores.
+- Recolección local ampliada para reglas visibles de nftables/iptables y señales adicionales de endurecimiento.
+- Hallazgos más contextuales para listeners wildcard en TCP/9090 y resultados completamente filtrados.
+- Inspección TLS y lectura de banner SSH opcionales; ambas requieren banderas explícitas.
+- Resumen ejecutivo de observaciones en consola e informe HTML.
+
 ## Requisitos
 
 - Python 3.10 o posterior.
 - Nmap instalado y disponible en `PATH`.
 - No requiere paquetes Python externos.
+- `openssl` CLI es opcional; se utiliza para decodificar metadatos de certificados
+  cuando se solicita la inspección TLS.
 
 ## Uso básico
+
+`--target` debe ser una IP literal autorizada (no un hostname ni CIDR). El
+programa no restringe por código el rango a direcciones privadas; verifica que
+la IP pertenezca a un host que tienes permiso para evaluar.
 
 ```bash
 cd ~/LCSA
@@ -76,7 +90,31 @@ Para comparar cambios de evidencia local, repite el proceso después de recopila
 - La herramienta no determina automáticamente el estado de SELinux, la vigencia de parches, las políticas de cuentas ni la seguridad de autenticación.
 - Una observación no confirma por sí misma una vulnerabilidad.
 
-LCSA no explota vulnerabilidades, no intenta evadir defensas, no realiza fuerza bruta y no modifica el objetivo. La única excepción de interacción con el objetivo es la lectura acotada del modo HTTP ya documentado; el recolector local solo consulta información del sistema.
+LCSA no explota vulnerabilidades, no intenta evadir defensas, no realiza fuerza
+bruta y no modifica el objetivo. Nmap y los sondeos HTTP realizan reconocimiento
+de lectura; las conexiones adicionales de TLS y la lectura del banner SSH
+requieren sus banderas explícitas. El recolector local solo consulta información
+del sistema.
+
+## Comprobaciones opcionales 0.6.0
+
+Las capacidades nuevas que generan conexiones adicionales están desactivadas por
+defecto:
+
+- `--inspect-tls` requiere `--mode both`. Realiza un handshake TLS de solo lectura
+  en los puertos HTTPS detectados; no valida la confianza del certificado.
+  `openssl` CLI se usa únicamente para decodificar metadatos del certificado.
+  Se inspeccionan como máximo cinco puertos HTTPS por ciclo.
+- `--verify-exposure` requiere `--profile linux`. Lee como máximo los primeros
+  256 bytes del banner de cada puerto SSH abierto detectado; no negocia
+  autenticación ni envía credenciales. Se comprueban como máximo cinco puertos
+  SSH por ciclo.
+
+El recolector local también puede incluir estado de nftables/iptables, servicios
+fail2ban/sshguard, SELinux/AppArmor, directivas globales observadas en el archivo
+principal de `sshd_config` y dos parámetros de red del kernel. La lectura de
+`sshd_config` no resuelve `Include` ni representa necesariamente la configuración
+efectiva.
 
 ## Pruebas
 
