@@ -1,0 +1,42 @@
+LCSA 0.6.0 — módulo HTTP baseline
+
+Contenido:
+- lcsa/attack/: alcance, modelos, registro, transporte y motor de ejecución.
+- lcsa/attack/modules/web/baseline.py: módulo web.http.baseline.
+- lcsa/attack/builtins.py: registro explícito de módulos incorporados.
+- tools/run_attack.py: ejecutor con validación del alcance y guardado JSON.
+- tests/test_attack_*.py: pruebas unitarias sin tráfico de red.
+
+Instalación y validación:
+  python3 -m unittest discover -s tests -p 'test_attack_*.py' -v
+  python3 -m unittest discover -s tests -v
+  python3 -m compileall -q lcsa tests tools
+  git diff --check
+
+Configuración del alcance:
+- Por seguridad, los archivos de alcance específicos de un laboratorio no se
+  publican en el repositorio. Cada operador debe crear su propio archivo local
+  a partir de examples/scopes/juice-shop-baseline.example.json.
+- Sustituye la IP de ejemplo por la IP privada exacta del objetivo que controlas.
+- Cambia expires_at por una fecha futura con zona horaria explícita.
+- Mantén únicamente los puertos y módulos expresamente autorizados.
+- Guarda la configuración local en data/scopes/ y no la agregues a Git.
+
+Primera ejecución (una única petición GET /):
+  python3 tools/run_attack.py \
+    --scope data/scopes/juice-shop-baseline.json \
+    --target <IP_PRIVADA_AUTORIZADA> \
+    --port 3000 \
+    --module web.http.baseline
+
+El módulo baseline realiza únicamente GET /, no sigue redirecciones, no cambia
+ datos y no almacena el cuerpo HTTP. El transporte limita las solicitudes según
+ el alcance y guarda la evidencia JSON bajo data/attacks/.
+
+Limitaciones de seguridad:
+- El transporte actual solo permite GET, HEAD y OPTIONS.
+- No permite cuerpos de solicitud ni redirecciones.
+- La muestra de respuesta se limita a 4 KiB y no se persiste como cuerpo.
+- El timeout se aplica por conexión HTTP; no es un límite duro para código
+  Python arbitrario. Los módulos deben ser código interno revisado.
+- No se permite cargar ni ejecutar módulos externos o código no confiable.
