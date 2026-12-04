@@ -14,11 +14,43 @@
 
 ## Novedades de 0.6.0
 
-- Snapshots con versión explícita de esquema y compatibilidad con capturas anteriores.
-- Recolección local ampliada para reglas visibles de nftables/iptables y señales adicionales de endurecimiento.
-- Hallazgos más contextuales para listeners wildcard en TCP/9090 y resultados completamente filtrados.
-- Inspección TLS y lectura de banner SSH opcionales; ambas requieren banderas explícitas.
-- Resumen ejecutivo de observaciones en consola e informe HTML.
+- Los snapshots nuevos incluyen `schema_version: 2`. La versión del esquema no
+  impide comparar snapshots anteriores: la búsqueda de capturas comparables
+  sigue usando objetivo, perfil, modo y alcance.
+- El recolector local sube a la versión `1.1.0` y añade lectura de reglas
+  nftables e iptables, estado de fail2ban/sshguard, SELinux/AppArmor, directivas
+  globales de `sshd_config` y los parámetros `ip_forward` y `tcp_syncookies`.
+  Aplica timeouts y un límite de 1 MB por salida de reglas; registra errores y
+  estados desconocidos en vez de tratarlos como desactivados. También valida
+  que `--target` sea una IP literal.
+- En el perfil Linux, TCP/9090 se identifica como interfaz administrativa
+  Cockpit solo cuando la evidencia local confirma un listener wildcard. Se
+  añade un hallazgo informativo cuando todos los puertos aparecen como
+  `filtered` por `no-response` y no se adjunta evidencia local, para advertir
+  que el resultado también puede corresponder a un host inalcanzable o apagado.
+- Los hallazgos se organizan mediante evaluadores por perfil. Se añaden
+  observaciones de configuración SSH basadas en las directivas recogidas, así
+  como hallazgos para certificados TLS vencidos o próximos a vencer y para
+  versiones negociadas TLS 1.0/1.1. La lectura de `sshd_config` se limita al
+  archivo principal y no resuelve `Include` ni la configuración efectiva.
+- `--inspect-tls` activa explícitamente un handshake de solo lectura en hasta
+  cinco puertos HTTPS detectados. Recoge versión, cipher, huella SHA-256 y
+  metadatos del certificado; `openssl` CLI es opcional y solo decodifica esos
+  metadatos. No valida la confianza del certificado.
+- `--verify-exposure` activa explícitamente, solo con `--profile linux`, la
+  lectura de hasta 256 bytes del banner inicial de un máximo de cinco puertos
+  SSH abiertos. No negocia el protocolo ni intenta autenticación.
+- Ambas comprobaciones están desactivadas por defecto. La CLI valida sus
+  requisitos (`--inspect-tls` requiere `--mode both`; `--verify-exposure`
+  requiere `--profile linux`), por lo que el flujo habitual no añade esas
+  conexiones.
+- Se agrega un resumen ejecutivo de hasta cinco observaciones, ordenadas por
+  severidad, con diagnóstico, prueba, riesgo y remediación sugerida. Se muestra
+  en consola y al inicio del informe HTML; este también presenta los resultados
+  TLS y las validaciones SSH cuando se solicitaron.
+- Se amplía la cobertura de pruebas para snapshots, recolector, clasificación
+  Linux, hallazgos, TLS, banner SSH, validación de CLI e informes. La arquitectura
+  y el flujo de 0.6.0 se documentan en `ARCHITECTURE.md`.
 
 ## Requisitos
 
