@@ -1,33 +1,57 @@
-LCSA 0.5.0 — Gestión de experimentos (componente incremental)
+LCSA 0.6.0 — Gestión de experimentos
 
-Este parche agrega una herramienta para consolidar snapshots JSON LCSA y archivos JSON
-exportados por collect_linux_evidence.py. No ejecuta Nmap, no modifica el objetivo,
-no cambia reglas de firewall y no modifica los archivos de evidencia originales.
+Este componente forma parte del repositorio LCSA. No es necesario instalar un
+parche ZIP separado cuando se ha clonado el repositorio completo.
 
-Instalación desde ~/LCSA:
-  unzip -o ~/Descargas/lcsa_0_5_experiment_patch.zip -d ~/LCSA
+Propósito:
+Consolidar snapshots JSON de LCSA y archivos JSON de evidencia local exportados
+por tools/collect_linux_evidence.py en un experimento ordenado, con manifiesto
+JSON e informe HTML. El administrador de experimentos funciona sobre archivos
+existentes: no ejecuta Nmap, no cambia reglas de firewall, no modifica el
+objetivo y no altera los archivos fuente.
+
+Comprobaciones iniciales desde la raíz de ~/LCSA:
+
   python3 -m compileall -q lcsa tests tools
   python3 -m unittest discover -s tests -v
+  git diff --check
 
 Uso:
+
   python3 tools/create_experiment.py --id LCSA-FW-001 \
     --title "Cambio controlado de exposición TCP/8080" \
     --phase A=/ruta/al/snapshot-fase-a.json \
     --phase B=/ruta/al/snapshot-fase-b.json \
     --phase C=/ruta/al/snapshot-fase-c.json \
-    --phase Limpieza=/ruta/a/lcsa-phase-cleanup.json
+    --phase Limpieza=/ruta/a/evidencia-limpieza.json
 
-El orden de las opciones --phase define el orden temporal del informe. Cada fase debe
-pertenecer al mismo objetivo IP. Se requieren al menos dos fases. Si ya existe una
-carpeta con el mismo ID dentro del directorio --output, la herramienta no la sobrescribe.
+Las rutas anteriores son ilustrativas y deben sustituirse por archivos reales.
+El orden de las opciones --phase define el orden temporal del informe.
+
+Reglas:
+- Se requieren al menos dos fases.
+- Las etiquetas de fase deben ser únicas.
+- Todas las fases deben pertenecer a la misma IP objetivo.
+- Se aceptan snapshots LCSA y evidencia local compatible del recolector.
+- El administrador compara los campos disponibles: puertos/servicios entre
+  snapshots y evidencia local compatible entre fases.
+- Si ya existe una carpeta con el mismo ID dentro de --output, la herramienta
+  no la sobrescribe.
+- Las capturas no necesariamente son simultáneas; el informe conserva la
+  procedencia y las limitaciones temporales.
 
 Salida predeterminada:
+
   ~/LCSA/experiments/LCSA-FW-001/experiment.json
   ~/LCSA/experiments/LCSA-FW-001/report.html
 
-Para usar otro directorio:
-  --output ~/LCSA/experiments
+Para elegir otro directorio, utiliza:
 
-Nota: las diferencias se calculan con los campos disponibles en snapshots y evidencia
-local. Las comparaciones entre un snapshot y una captura local de limpieza se limitan
-a la evidencia interna. Las capturas no necesariamente son simultáneas.
+  --output /ruta/al/directorio-de-experimentos
+
+Límite importante de LCSA 0.6.0:
+Los resultados del motor de pruebas controladas guardados en data/attacks/
+todavía no son entradas del administrador de experimentos. No declares que
+un ataque fue comparado antes/después usando este componente hasta que se
+implemente y pruebe esa integración. Tampoco reutilices snapshots de otros
+objetivos o pruebas para fabricar fases.

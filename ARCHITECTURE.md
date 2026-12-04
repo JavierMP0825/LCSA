@@ -1,216 +1,182 @@
-# LCSA: arquitectura y funcionamiento
+# LCSA 0.6.0 — Arquitectura y funcionamiento
 
 ## Propósito
 
-LCSA 0.6.0 (Linux Continuous Security Assessment) observa y compara la exposición
-de una única dirección IP autorizada. Combina resultados de Nmap con sondeos
-HTTP acotados y, opcionalmente, con evidencia de solo lectura recopilada
-localmente en el host. Guarda snapshots JSON versionados y genera informes HTML.
+LCSA (Linux Continuous Security Assessment) es una herramienta modular para evaluar de forma repetible una única IP autorizada. La versión 0.6.0 contiene dos subsistemas independientes:
 
-LCSA no explota vulnerabilidades ni modifica la configuración del objetivo.
-Una observación no confirma por sí sola una vulnerabilidad.
+- **Evaluación defensiva:** Nmap, sondeos HTTP, evaluación Linux, inspección TLS opcional, lectura limitada de banners SSH, evidencia local, hallazgos, comparación e informes.
+- **Pruebas controladas:** validación de alcance, registro explícito de módulos incorporados, motor de ejecución, transporte HTTP limitado y resultados JSON.
 
-## Flujo general
+El escáner defensivo no invoca el motor ofensivo. El motor ofensivo no se activa desde los ciclos de `lcsa.py`. La existencia de `verified: true` significa que el módulo confirmó su condición esperada; no equivale necesariamente a confirmar una vulnerabilidad.
+
+## Vista de alto nivel
 
 ```mermaid
-flowchart TD
-    OP["Operador"] --> ENTRY["lcsa.py"]
-    ENTRY --> CLI["lcsa/cli.py<br/>argumentos, validación y ciclos"]
-    CLI --> SCAN["lcsa/scanner.py<br/>ejecutar Nmap"]
-    SCAN --> PARSE["lcsa/parser.py<br/>interpretar XML"]
-    PARSE --> SNAP["Snapshot base<br/>schema_version = 2"]
-
-    SNAP --> MODE{"--mode"}
-    MODE -->|"both"| HTTP["lcsa/http_assessment.py<br/>HEAD, OPTIONS y GET /"]
-    MODE -->|"nmap"| SKIP["No hay sondeos HTTP adicionales"]
-    HTTP --> TLS_OPT{"--inspect-tls?"}
-    TLS_OPT -->|"Sí, HTTPS"| TLS["Handshake TLS y metadatos<br/>solo con bandera explícita"]
-    TLS_OPT -->|"No"| PROFILE{"--profile"}
-    TLS --> PROFILE
-    SKIP --> PROFILE
-
-    PROFILE -->|"linux"| LINUX["lcsa/linux_assessment.py<br/>clasificar puertos TCP"]
-    PROFILE -->|"web"| FIND
-    LINUX --> HAS_EVIDENCE{"¿--host-evidence?"}
-    HAS_EVIDENCE -->|"Sí"| LOAD["lcsa/host_evidence.py<br/>validar JSON y objetivo"]
-    LOAD --> CORR["lcsa/correlation.py<br/>Nmap vs. evidencia local"]
-    HAS_EVIDENCE -->|"No"| VERIFY{"--verify-exposure?"}
-    CORR --> VERIFY
-    VERIFY -->|"Sí"| SSH["lcsa/safe_validation.py<br/>leer solo el banner SSH"]
-    VERIFY -->|"No"| FIND
-    SSH --> FIND
-
-    FIND --> PREVIOUS["Buscar snapshot comparable"]
-    PREVIOUS --> COMPARE["lcsa/compare.py<br/>detectar y agrupar cambios"]
-    COMPARE --> SAVE["Guardar snapshot completo"]
-    SAVE --> REPORT["lcsa/report.py<br/>informe HTML e index.html"]
-
-    subgraph LOCAL["Recopilación opcional en el host"]
-        COLLECT["tools/collect_linux_evidence.py<br/>interfaces, sockets, servicios y firewalld"]
-        JSON["JSON de evidencia local"]
-        COLLECT --> JSON
+flowchart TB
+    OP["Operador"]
+    subgraph DEF["Subsistema de evaluación defensiva"]
+        ENTRY["lcsa.py"] --> CLI["lcsa/cli.py"]
+        CLI --> SCAN["scanner.py / Nmap"] --> PARSE["parser.py"]
+        PARSE --> HTTP["http_assessment.py"]
+        PARSE --> LINUX["linux_assessment.py"]
+        HTTP --> FIND["findings.py"]
+        LINUX --> FIND
+        FIND --> COMP["compare.py"] --> REPORT["report.py"]
     end
-    JSON -. "se adjunta al escaneo Linux" .-> LOAD
-
-    subgraph EXP["Experimentos offline, independientes del escaneo"]
-        INPUTS["Snapshots y/o JSON de evidencia<br/>ordenados como fases"]
-        TOOL["tools/create_experiment.py"]
-        EXPERIMENT["lcsa/experiment.py<br/>validar fases y comparar transiciones"]
-        OUTPUTS["experiment.json + report.html"]
-        INPUTS --> TOOL --> EXPERIMENT --> OUTPUTS
+    subgraph OFF["Subsistema de pruebas controladas (independiente)"]
+        RUN["tools/run_attack.py"] --> SCOPE["attack/scope.py"]
+        RUN --> REG["attack/registry.py + builtins.py"]
+        SCOPE --> ENGINE["attack/engine.py"]
+        REG --> ENGINE
+        ENGINE --> MOD["modules/web/baseline.py"]
+        MOD --> TRANS["attack/transport.py"]
+        TRANS --> ENGINE
+        ENGINE --> RESULT["data/attacks/*.json"]
     end
+    OP --> ENTRY
+    OP --> RUN
 ```
 
-## Componentes
+## Subsistema defensivo
 
-| Archivo | Responsabilidad |
-| --- | --- |
-| `lcsa.py` | Punto de entrada; delega en `lcsa.cli.main`. |
-| `lcsa/cli.py` | Define opciones, valida parámetros y coordina cada ciclo de evaluación. |
-| `lcsa/scanner.py` | Valida el objetivo, construye y ejecuta el comando Nmap y prepara el snapshot con `schema_version = 2`. |
-| `lcsa/parser.py` | Convierte XML de Nmap en datos estructurados de hosts, puertos y servicios. |
-| `lcsa/http_assessment.py` | Sondeos HTTP acotados; inspección TLS opcional limitada a cinco puertos por ciclo. |
-| `lcsa/linux_assessment.py` | Clasifica puertos TCP; solo reclasifica 9090 como interfaz administrativa si evidencia local confirma un listener wildcard. |
-| `lcsa/host_evidence.py` | Carga evidencia local, valida su esquema y exige que corresponda a la IP objetivo. |
-| `lcsa/correlation.py` | Compara puertos Nmap con listeners y datos visibles de firewalld. |
-| `lcsa/safe_validation.py` | Con `--verify-exposure`, lee una sola vez hasta 256 bytes del banner inicial SSH; no negocia ni autentica. |
-| `lcsa/findings.py` | Construye observaciones a partir de las evaluaciones. |
-| `lcsa/risk.py` | Normaliza niveles y cuenta observaciones por severidad. |
-| `lcsa/compare.py` | Encuentra snapshots comparables, calcula diferencias y agrupa cambios para el informe. |
-| `lcsa/report.py` | Genera el informe HTML de cada ciclo y actualiza `index.html`. |
-| `tools/collect_linux_evidence.py` | Recolector local de solo lectura, con timeout para comandos añadidos y límite de salida de reglas de 1 MB por backend. |
-| `tools/create_experiment.py` | CLI para consolidar archivos existentes en un experimento por fases. |
-| `lcsa/experiment.py` | Valida fases, compara transiciones y genera manifiesto e informe de experimento. |
-
-## Flujo de evaluación paso a paso
+### Flujo
 
 1. `lcsa.py` inicia `lcsa.cli.main`.
-2. La CLI requiere una única IP literal; valida perfil, modo, intervalo,
-   ciclos y compatibilidad de opciones. No impone que la IP sea privada.
-3. `scanner.py` ejecuta Nmap y `parser.py` interpreta su XML. El perfil `web`
-   también solicita a Nmap scripts NSE de título, cabeceras y métodos HTTP.
-4. Si `--mode both`, se realizan sondeos HTTP adicionales con `HEAD`,
-   `OPTIONS` y `GET /`. No se siguen redirecciones; el cuerpo de GET se lee
-   hasta un máximo pequeño y no se conserva. La inspección TLS es independiente
-   y solo se ejecuta cuando se pasa `--inspect-tls`.
-5. Si el perfil es `linux`, se carga primero la evidencia local opcional y
-   después se clasifican los puertos TCP observados. Una escucha wildcard en
-   9090 solo se identifica con evidencia local compatible.
-6. Si se pasa `--verify-exposure`, se lee el banner inicial de los puertos SSH
-   abiertos identificados. No se envían credenciales ni se intenta autenticar.
-7. Se generan observaciones, se busca el snapshot comparable más reciente y
-   se calculan los cambios.
-8. El snapshot final se persiste y se genera el resumen ejecutivo y el informe HTML.
-9. Si se configuraron más ciclos, la CLI espera el intervalo antes de repetir.
+2. La CLI valida la IP literal, perfil, modo, intervalo, ciclos y compatibilidad de opciones.
+3. `scanner.py` construye y ejecuta Nmap; `parser.py` interpreta el XML.
+4. En `--mode both` se realizan sondeos HTTP de lectura `HEAD`, `OPTIONS` y `GET /`. No se siguen redirecciones y el cuerpo no se conserva.
+5. `--inspect-tls` realiza handshakes TLS opcionales en puertos HTTPS detectados, con un máximo de cinco por ciclo. No valida confianza de certificado.
+6. En perfil `linux`, se evalúan puertos TCP y se puede adjuntar evidencia local compatible.
+7. `--verify-exposure` lee el banner SSH inicial, hasta 256 bytes y un máximo de cinco puertos SSH por ciclo; no autentica.
+8. `findings.py` construye observaciones; `compare.py` encuentra snapshots comparables y calcula cambios.
+9. `report.py` guarda el informe HTML y el resumen ejecutivo.
 
-### Perfiles, modos y opciones principales
+### Componentes defensivos
 
-- `--target`: obligatorio; una dirección IP, no hostname ni CIDR.
-- `--profile web|linux`: perfil de evaluación; el predeterminado es `web`.
-- `--mode nmap|both`: el predeterminado es `both`. `nmap` desactiva los
-  sondeos HTTP adicionales, pero no los scripts NSE del perfil `web`.
-- `--ports`: alcance explícito de puertos Nmap; si se omite, se usa `--top-ports`.
-- `--top-ports`: puertos TCP frecuentes a examinar; predeterminado `1000`,
-  rango permitido de `1` a `1000`.
-- `--interval`: segundos entre ciclos; predeterminado `300`, mínimo `60`.
-- `--cycles`: número de ciclos; predeterminado `1`; `0` significa repetir
-  continuamente hasta la interrupción del operador.
-- `--output`: raíz de salida; por defecto, directorio raíz del proyecto.
-- `--host-evidence`: JSON local opcional; solo se admite con `--profile linux`.
-- `--inspect-tls`: realiza un handshake TLS de solo lectura en puertos HTTPS
-  detectados; requiere `--mode both`, está desactivado por defecto y comprueba
-  como máximo cinco puertos por ciclo.
-- `--verify-exposure`: lee el banner SSH inicial de servicios abiertos
-  detectados; requiere `--profile linux`, está desactivado por defecto y
-  comprueba como máximo cinco puertos por ciclo.
+| Archivo | Responsabilidad |
+|---|---|
+| `lcsa.py` | Punto de entrada. |
+| `lcsa/cli.py` | Argumentos, validación y ciclos de evaluación. |
+| `lcsa/scanner.py` | Validación de IP literal, Nmap y snapshot versionado (`schema_version = 2`). |
+| `lcsa/parser.py` | Interpretación del XML de Nmap. |
+| `lcsa/http_assessment.py` | Sondeos HTTP e inspección TLS opcional. |
+| `lcsa/linux_assessment.py` | Clasificación de puertos TCP y servicios. |
+| `lcsa/host_evidence.py` | Validación de JSON de evidencia local y correspondencia de objetivo. |
+| `lcsa/correlation.py` | Correlación entre Nmap, listeners y datos visibles de firewalld. |
+| `lcsa/safe_validation.py` | Lectura acotada del banner inicial SSH. |
+| `lcsa/findings.py` | Registro de evaluadores por perfil y creación de observaciones. |
+| `lcsa/risk.py` | Normalización y resumen de severidades. |
+| `lcsa/compare.py` | Comparación de snapshots compatibles. |
+| `lcsa/report.py` | Resumen ejecutivo e informe HTML. |
+| `tools/collect_linux_evidence.py` | Recolector local de solo lectura para servicios, sockets, firewalld, nftables/iptables y señales de endurecimiento. |
+| `lcsa/experiment.py` | Experimentos offline por fases con snapshots/evidencia local. |
+| `tools/create_experiment.py` | CLI del administrador de experimentos. |
 
-## Evidencia local y correlación
+### Opciones defensivas relevantes
 
-`tools/collect_linux_evidence.py` se ejecuta en el host autorizado y escribe
-un JSON con versión de esquema, IP, interfaces, listeners, estado de servicios
-systemd y datos consultables de firewalld, nftables/iptables, fail2ban/sshguard,
-SELinux/AppArmor, directivas globales del archivo principal de sshd_config y
-parámetros de red del kernel. Requiere privilegios de root para
-recopilar información completa de sockets y procesos. El JSON se transfiere
-después al equipo que ejecuta LCSA y se pasa con `--host-evidence`.
+- `--target`: una IP literal autorizada; no acepta hostname ni CIDR. El escáner no exige por código que sea privada.
+- `--profile web|linux`: perfil de evaluación.
+- `--mode nmap|both`: en `both` se agregan sondeos HTTP; el perfil `web` conserva los scripts NSE correspondientes.
+- `--ports` / `--top-ports`: alcance de puertos Nmap.
+- `--host-evidence`: evidencia local; solo para perfil `linux`.
+- `--inspect-tls`: handshake TLS de lectura, requiere `--mode both`, máximo cinco puertos por ciclo.
+- `--verify-exposure`: lectura de banner SSH, requiere `--profile linux`, máximo cinco puertos por ciclo.
 
-Las reglas nftables/iptables se omiten si el comando falla o la salida excede
-el límite de 1 MB del recolector. Los errores se registran; los valores
-desconocidos no se convierten en estados desactivados. La lectura de
-`sshd_config` no procesa `Include` y no representa necesariamente la
-configuración efectiva.
+### Evidencia local
 
-La correlación distingue, entre otras relaciones, puertos abiertos con listener,
-filtrados pese a tener listener, y abiertos sin listener coincidente. La
-configuración listada por firewalld es evidencia de configuración, no un
-cálculo del resultado efectivo de todas las reglas.
+`tools/collect_linux_evidence.py` recopila información del host donde se ejecuta. Puede incluir interfaces, listeners, servicios systemd, firewalld, nftables/iptables, fail2ban/sshguard, SELinux/AppArmor, directivas globales observadas en el archivo principal de `sshd_config` y parámetros de red del kernel.
 
-## Experimentos por fases
+La recolección completa de sockets y procesos requiere privilegios suficientes. La lectura del archivo principal de `sshd_config` no resuelve `Include` ni representa necesariamente la configuración efectiva. La evidencia debe transferirse al equipo LCSA y corresponder a la misma IP declarada en `--target`.
 
-El flujo de experimentos es independiente del escaneo normal:
+## Subsistema de pruebas controladas
 
-```text
-archivos JSON existentes
-    -> tools/create_experiment.py
-    -> lcsa/experiment.py
-    -> experiments/<ID>/experiment.json y report.html
+### Principios
+
+- Separado de la CLI de evaluación defensiva.
+- Un alcance local explícito y con expiración es obligatorio.
+- Objetivos privados unicast, puertos y módulos se autorizan de forma exacta.
+- Solo se ejecutan módulos incorporados y registrados expresamente en el código.
+- No se cargan módulos desde JSON, no se ejecuta shell arbitrario y no se aceptan handlers externos.
+- El resultado separa estado técnico de ejecución (`completed`, `rejected`, `error`) y verificación de la condición (`true`, `false`, `null`).
+
+### Flujo de ejecución
+
+1. `tools/run_attack.py` recibe ruta del archivo de alcance, IP, puerto y `module_id`.
+2. `scope.py` lee y valida el JSON: esquema, identificador, IP privada unicast, puertos, módulos, límites y expiración con zona horaria.
+3. `builtins.py` registra objetos `AttackModule` incorporados y revisados.
+4. `engine.py` valida el objetivo, puerto y módulo contra el alcance antes de invocar el handler.
+5. El motor construye un contexto con un transporte ligado a la IP y puerto autorizados.
+6. El módulo ejecuta la operación permitida y devuelve `ModuleOutcome`.
+7. El motor valida y serializa el resultado con metadatos, verificación y evidencia acotada bajo `data/attacks/`.
+
+### Componentes ofensivos/controlados
+
+| Archivo | Responsabilidad |
+|---|---|
+| `lcsa/attack/scope.py` | Carga y valida el alcance; exige IP privada unicast, puerto/módulo exactos y expiración. |
+| `lcsa/attack/models.py` | Solicitudes, contexto, resultados HTTP, resultado de módulo y estado de ejecución. |
+| `lcsa/attack/registry.py` | Registro explícito de objetos `AttackModule`, sin carga dinámica. |
+| `lcsa/attack/builtins.py` | Registro de los módulos incorporados. |
+| `lcsa/attack/engine.py` | Autorización, invocación del handler, validación y construcción del resultado. |
+| `lcsa/attack/transport.py` | Transporte HTTP acotado ligado al objetivo autorizado. |
+| `lcsa/attack/modules/web/baseline.py` | Módulo `web.http.baseline`, único módulo incorporado actualmente. |
+| `tools/run_attack.py` | CLI del motor y persistencia JSON bajo `data/attacks/`. |
+
+### Módulo disponible en 0.6.0
+
+`web.http.baseline` realiza exactamente una petición `GET /`. Confirma `verified: true` solo si recibe HTTP 200 y encuentra la marca `OWASP Juice Shop` en la muestra HTML. Registra método, ruta, estado, algunos metadatos de cabeceras, longitud de muestra y truncamiento. No almacena el cuerpo.
+
+Esta comprobación mide disponibilidad e identidad básica de la aplicación. **No es una explotación ni una prueba de vulnerabilidad.**
+
+### Restricciones actuales del transporte
+
+- Métodos permitidos: `GET`, `HEAD`, `OPTIONS`.
+- No se permite cuerpo de solicitud.
+- Encabezados permitidos: `Accept` y `Content-Type`.
+- La ruta debe ser relativa al origen autorizado.
+- No sigue redirecciones automáticamente.
+- No implementa HTTPS.
+- Cuenta las solicitudes, incluidas las que fallan, y aplica `max_requests`.
+- Timeout por conexión HTTP; no es un límite duro para ejecución arbitraria de código Python.
+- Lee como máximo 4097 bytes para detectar truncamiento y conserva como máximo una muestra de 4096 bytes.
+- El cuerpo completo, cookies, tokens y credenciales no deben incorporarse a la evidencia.
+
+Los módulos registrados deben ser código interno revisado. Una extensión futura de métodos, rutas, cuerpos o HTTPS requiere diseño, autorización y pruebas específicas; no debe inferirse autorización de la presencia de un puerto en el alcance.
+
+## Archivos de alcance y datos generados
+
+- Los alcances reales se mantienen en `data/scopes/`, directorio local ignorado por Git.
+- `examples/scopes/juice-shop-baseline.example.json` es solo una plantilla con IP de documentación y expiración pasada deliberadamente.
+- Cada operador crea su propio archivo, establece IP privada unicast exacta, puerto, módulo y expiración futura.
+- Los resultados se guardan bajo `data/attacks/`; snapshots, escaneos, reportes y resultados locales no se versionan.
+
+No se debe usar `git add -f` para publicar alcances reales o resultados locales.
+
+## Experimentos: estado y limitaciones
+
+`tools/create_experiment.py` y `lcsa/experiment.py` consolidan snapshots LCSA y JSON de evidencia local en fases ordenadas. Exigen al menos dos fases, etiquetas únicas y una misma IP objetivo.
+
+Actualmente comparan puertos/servicios entre snapshots y cambios de evidencia local. **No integran aún `data/attacks/*.json` en el manifiesto de experimento, hallazgos ni reportes HTML.** La integración de evidencias de ataque en experimentos es trabajo pendiente.
+
+No se debe inventar una fase posterior ni reutilizar un snapshot de otro objetivo o prueba para aparentar una comparación.
+
+## Pruebas de la versión integrada
+
+La fusión local de las ramas defensiva y de ataques pasó 90 pruebas en la verificación registrada durante la integración. Repite las pruebas en tu entorno antes de cada Pull Request:
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 -m compileall -q lcsa tests tools
+git diff --check
 ```
 
-- Acepta snapshots LCSA y JSON de evidencia local.
-- Las fases se especifican en el orden deseado con opciones repetidas
-  `--phase ETIQUETA=RUTA`.
-- Requiere al menos dos fases, etiquetas únicas y una misma IP objetivo.
-- Compara estados/servicios entre snapshots y cambios de evidencia local entre
-  fases comparables. En transiciones mixtas, compara únicamente la evidencia
-  local disponible.
-- No ejecuta Nmap ni modifica los archivos fuente. No sobrescribe una carpeta
-  de experimento que ya exista.
+## Límites generales
 
-## Archivos de salida del escaneo
+- Un puerto `open`, `closed` o `filtered` describe lo observado desde el origen Nmap; no es inventario completo ni demuestra exposición a Internet.
+- La evidencia local es una captura puntual; puede tomarse en un momento distinto al escaneo remoto.
+- Las reglas listadas por firewalld no demuestran por sí solas el resultado efectivo de todas las reglas.
+- La inspección TLS no valida la cadena de confianza.
+- La lectura de banner SSH no autentica ni verifica todos los métodos de autenticación.
+- Una observación o una verificación baseline no confirma por sí sola una vulnerabilidad.
 
-Bajo la raíz indicada con `--output`:
-
-- `data/scans/`: archivos de salida de Nmap.
-- `data/history/`: snapshots JSON usados para conservar y comparar ciclos.
-- `reports/`: informes HTML por ciclo e `index.html`.
-
-Los experimentos se escriben por separado bajo el directorio indicado con
-`--output` en `tools/create_experiment.py` (por defecto,
-`~/LCSA/experiments/<ID>/`).
-
-## Interpretación y límites
-
-- `open`, `closed` y `filtered` describen lo observado desde el origen Nmap;
-  no son un inventario completo ni prueban exposición a Internet.
-- Los listeners son una captura local puntual. La vista local y la remota
-  pueden haberse tomado en momentos distintos.
-- Un listener local que aparece filtrado desde el origen indica una diferencia
-  entre observaciones, no demuestra que firewalld sea la única causa.
-- Una regla o servicio listado en una zona firewalld no demuestra el resultado
-  efectivo de rich rules, policies, reglas directas u otras reglas nftables.
-- LCSA no determina automáticamente SELinux, vigencia de parches, políticas de
-  cuentas, autenticación ni la seguridad interna de los servicios.
-- Una observación no confirma por sí misma una vulnerabilidad.
-- La inspección TLS realiza una conexión activa de solo lectura; no es una
-  captura pasiva ni una validación de la cadena de confianza.
-
-## Capacidades opcionales de 0.6.0
-
-- `--inspect-tls` realiza un handshake de solo lectura y usa OpenSSL CLI, si
-  está disponible, para decodificar metadatos del certificado. Si el binario
-  falta o no puede decodificarlo, se conserva el error y los datos del handshake.
-  Se limita a cinco puertos HTTPS por ciclo.
-- `--verify-exposure` lee únicamente el banner inicial SSH; no implementa
-  intercambio de claves ni autenticación. Se limita a cinco puertos por ciclo.
-- Ambas opciones están desactivadas por defecto para no añadir conexiones ni
-  latencia al flujo habitual.
-- `--target` acepta cualquier IP literal autorizada; no restringe el objetivo
-  al espacio privado.
-
-## Pruebas y documentación relacionada
-
-- Ejecutar pruebas: `python3 -m unittest discover -s tests -v`
-- Comprobar sintaxis: `python3 -m compileall -q lcsa tests tools`
-- Pruebas unitarias: `tests/`
-- Uso y límites del escaneo: `README.md`
-- Gestión de experimentos: `README-EXPERIMENTS.md`
+La evaluación defensiva y el motor de pruebas controladas deben permanecer como flujos independientes.

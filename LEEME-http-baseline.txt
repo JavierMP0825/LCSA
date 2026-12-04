@@ -1,42 +1,42 @@
 LCSA 0.6.0 — módulo HTTP baseline
 
-Contenido:
-- lcsa/attack/: alcance, modelos, registro, transporte y motor de ejecución.
-- lcsa/attack/modules/web/baseline.py: módulo web.http.baseline.
-- lcsa/attack/builtins.py: registro explícito de módulos incorporados.
-- tools/run_attack.py: ejecutor con validación del alcance y guardado JSON.
-- tests/test_attack_*.py: pruebas unitarias sin tráfico de red.
+Este documento describe el módulo `web.http.baseline` incorporado en LCSA 0.6.0.
 
-Instalación y validación:
+Contenido:
+- `lcsa/attack/`: alcance, modelos, registro, transporte HTTP y motor.
+- `lcsa/attack/modules/web/baseline.py`: comprobación HTTP de referencia.
+- `lcsa/attack/builtins.py`: registro explícito del módulo incorporado.
+- `tools/run_attack.py`: ejecutor con validación del alcance y guardado JSON.
+- `examples/scopes/juice-shop-baseline.example.json`: plantilla no activa; no contiene la dirección de un laboratorio real.
+
+Crear un alcance local:
+  mkdir -p data/scopes
+  cp examples/scopes/juice-shop-baseline.example.json data/scopes/juice-shop-baseline.json
+
+Antes de ejecutar, editar el archivo local:
+- usar una IP privada unicast exacta del objetivo autorizado;
+- indicar una expiración futura con zona horaria;
+- mantener solo el puerto aprobado;
+- autorizar `web.http.baseline`;
+- utilizar límites conservadores.
+
+El ejemplo de `examples/scopes/` está expirado deliberadamente. No se debe ejecutar sin crear y revisar un alcance local propio. Los alcances locales deben permanecer en `data/scopes/`, ignorado por Git.
+
+Ejecución (sustituir la IP por la misma IP incluida en el alcance local):
+  python3 tools/run_attack.py \
+    --scope data/scopes/juice-shop-baseline.json \
+    --target 10.10.10.10 \
+    --port 3000 \
+    --module web.http.baseline
+
+La ejecución realiza exactamente una petición `GET /`. La verificación requiere HTTP 200 y la marca `OWASP Juice Shop` en la muestra HTML. No autentica, no modifica datos, no sigue redirecciones, no almacena el cuerpo completo y no confirma una vulnerabilidad.
+
+El transporte actual solo admite GET, HEAD y OPTIONS, no acepta cuerpos, está limitado a HTTP sin TLS y conserva una muestra máxima de 4096 bytes. El timeout es por conexión HTTP, no un límite duro de ejecución de código Python.
+
+El resultado JSON se guarda bajo `data/attacks/`. No se deben versionar resultados, tokens, cookies, credenciales ni datos privados del laboratorio.
+
+Pruebas:
   python3 -m unittest discover -s tests -p 'test_attack_*.py' -v
   python3 -m unittest discover -s tests -v
   python3 -m compileall -q lcsa tests tools
   git diff --check
-
-Configuración del alcance:
-- Por seguridad, los archivos de alcance específicos de un laboratorio no se
-  publican en el repositorio. Cada operador debe crear su propio archivo local
-  a partir de examples/scopes/juice-shop-baseline.example.json.
-- Sustituye la IP de ejemplo por la IP privada exacta del objetivo que controlas.
-- Cambia expires_at por una fecha futura con zona horaria explícita.
-- Mantén únicamente los puertos y módulos expresamente autorizados.
-- Guarda la configuración local en data/scopes/ y no la agregues a Git.
-
-Primera ejecución (una única petición GET /):
-  python3 tools/run_attack.py \
-    --scope data/scopes/juice-shop-baseline.json \
-    --target <IP_PRIVADA_AUTORIZADA> \
-    --port 3000 \
-    --module web.http.baseline
-
-El módulo baseline realiza únicamente GET /, no sigue redirecciones, no cambia
- datos y no almacena el cuerpo HTTP. El transporte limita las solicitudes según
- el alcance y guarda la evidencia JSON bajo data/attacks/.
-
-Limitaciones de seguridad:
-- El transporte actual solo permite GET, HEAD y OPTIONS.
-- No permite cuerpos de solicitud ni redirecciones.
-- La muestra de respuesta se limita a 4 KiB y no se persiste como cuerpo.
-- El timeout se aplica por conexión HTTP; no es un límite duro para código
-  Python arbitrario. Los módulos deben ser código interno revisado.
-- No se permite cargar ni ejecutar módulos externos o código no confiable.
