@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "scope_id": "LCSA-EXAMPLE-INACTIVE",
+  "expires_at": "2000-01-01T00:00:00+00:00",
+  "targets": [
+    {
+      "ip": "10.10.10.10",
+      "ports": [3000]
+    }
+  ],
+  "allowed_modules": [
+    "web.http.baseline"
+  ],
+  "limits": {
+    "max_requests": 1,
+    "timeout_seconds": 5
+  }
+}
