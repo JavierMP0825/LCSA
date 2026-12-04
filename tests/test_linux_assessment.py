@@ -57,6 +57,49 @@ class LinuxAssessmentTests(unittest.TestCase):
         self.assertEqual(item["state"], "closed")
         self.assertEqual(item["family"], "remote_admin")
 
+    def test_classifies_wildcard_cockpit_listener_as_admin_interface(self):
+        self.snapshot["hosts"][0]["ports"].append(
+            {"protocol": "tcp", "port": 9090, "state": "open", "service": "zeus-admin"}
+        )
+        self.snapshot["host_evidence"] = {
+            "listeners": [{
+                "protocol": "tcp",
+                "port": 9090,
+                "address": "0.0.0.0",
+                "bind_scope": "wildcard",
+                "state": "LISTEN",
+            }]
+        }
+
+        result = assess_linux(self.snapshot)
+        item = next(item for item in result["ports_observed"] if item["port"] == 9090)
+        self.snapshot["linux_assessment"] = result
+        finding = next(
+            finding for finding in build_findings(self.snapshot)
+            if finding["id"] == "linux-network-service-9090"
+        )
+
+        self.assertEqual(item["family"], "admin_interface")
+        self.assertEqual(finding["severity"], "bajo")
+
+    def test_does_not_infer_wildcard_binding_without_matching_listener(self):
+        self.snapshot["hosts"][0]["ports"].append(
+            {"protocol": "tcp", "port": 9090, "state": "open", "service": "zeus-admin"}
+        )
+        self.snapshot["host_evidence"] = {
+            "listeners": [{
+                "protocol": "tcp",
+                "port": 9090,
+                "address": "127.0.0.1",
+                "state": "LISTEN",
+            }]
+        }
+
+        result = assess_linux(self.snapshot)
+        item = next(item for item in result["ports_observed"] if item["port"] == 9090)
+
+        self.assertEqual(item["family"], "remote_admin")
+
 
 if __name__ == "__main__":
     unittest.main()
